@@ -35,5 +35,22 @@ The replay case models delivery and does not establish real network behavior.
 
 The slave factory leaves expected_response empty. Its request returns after
 writing without awaiting a speaker reply. A completed group call therefore
-shows command progression only. The suite does not validate wire parsing,
+shows command progression only. The handshake module does not validate XML parsing,
 listener timing, eventual topology or audible playback.
+
+## Reported topology
+
+Run `.venv/bin/python -B -m pytest -v tests/test_group_topology.py` for the
+topology cases alone. The full commands above without a file path run both
+modules. The original handshake module starts with decoded objects. The
+topology module feeds synthetic UIC XML through api_decode and the real
+event receiver. It models message order directly, without wall-clock delays.
+Transport and command replies are mocked. The tests bypass HTTP framing,
+listener scheduling and actual firmware.
+
+Seven regression cases cover master and slave updates, five speakers,
+Ungroup, expansion, partial removal and duplicates. Seven characterization
+cases record silent members, contradictory reports, equal-size roster
+changes, late messages and missing final confirmation at f5a52e5. A passing
+characterization means the limitation was reproduced. Revisit those cases
+if the state model changes.
