@@ -327,6 +327,19 @@ class WamClient:
             raise RuntimeError(f'({self._ip}) asyncio.Queue not initialized')
         while True:
             api_response = await self._response_queue.get()
+            if (
+                api_call.accept_group_start
+                and api_response.method == "MultispkGroupStartEvent"
+                and api_response.success
+                and api_response.get_key("grouptype") == "M"
+                and api_response.speaker_ip == self._ip
+            ):
+                _LOGGER.info(
+                    "(%s) PATCH: Accepted MultispkGroupStartEvent as master response",
+                    self._ip,
+                )
+                return api_response
+
             if api_response.method != api_call.expected_response:
                 continue
             if not api_call.user_check:

@@ -36,7 +36,7 @@ class ApiCall:
             Multiples of API timeout.
     """
     __slots__ = ('api_type', 'method', 'args', 'pwron', 'expected_response',
-                 'user_check', 'timeout_multiple')
+                 'user_check', 'timeout_multiple', 'accept_group_start')
 
     # pylint: disable=dangerous-default-value
     def __init__(self,
@@ -47,6 +47,7 @@ class ApiCall:
                  expected_response: str = '',
                  user_check: bool = False,
                  timeout_multiple: int = 1,
+                 accept_group_start: bool = False,
                  ) -> None:
         """ Create a ApiCall object. """
         self.api_type = api_type
@@ -56,6 +57,7 @@ class ApiCall:
         self.expected_response = expected_response
         self.user_check = user_check
         self.timeout_multiple = timeout_multiple
+        self.accept_group_start = accept_group_start
 
     def __str__(self):
         """ Return string representation of ApiCall. """
@@ -691,6 +693,7 @@ def set_multispk_group_mainspk(name: str,
                    expected_response='MultispkGroup',
                    user_check=False,
                    timeout_multiple=3,
+                   accept_group_start=True,
                    )
 
 
