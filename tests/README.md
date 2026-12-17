@@ -48,9 +48,22 @@ event receiver. It models message order directly, without wall-clock delays.
 Transport and command replies are mocked. The tests bypass HTTP framing,
 listener scheduling and actual firmware.
 
-Seven regression cases cover master and slave updates, five speakers,
+At baseline 847f894, seven regression cases covered master and slave updates, five speakers,
 Ungroup, expansion, partial removal and duplicates. Seven characterization
-cases record silent members, contradictory reports, equal-size roster
+cases recorded silent members, contradictory reports, equal-size roster
 changes, late messages and missing final confirmation at f5a52e5. A passing
 characterization means the limitation was reproduced. Revisit those cases
 if the state model changes.
+
+## Master-reported roster
+
+The same-size roster characterization is now a regression test. It requires
+a subscriber update when only member identities change. The other six
+characterization cases still document unresolved limitations. Roster cases
+also cover single and multiple entries, count disagreement, absent or invalid
+fields, immutable snapshots, duplicate notifications and role changes.
+
+`speaker.attribute.group_roster` contains immutable members with `.ip` and
+`.mac`. A zero count without entries yields `()`. Missing or unusable membership
+is `None`. Compare `reported_slave_count` independently with the roster length.
+These are reports from one speaker and may be stale.

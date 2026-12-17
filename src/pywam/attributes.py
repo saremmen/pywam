@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import copy
-from typing import TYPE_CHECKING
+import re
+from ipaddress import IPv4Address
+from typing import TYPE_CHECKING, NamedTuple
 
 from pywam.device import WamDevice
 from pywam.lib.const import SOURCES_BY_API
@@ -19,13 +21,64 @@ if TYPE_CHECKING:
     from pywam.speaker import Speaker
 
 
+class GroupMember(NamedTuple):
+    """ One slave identity as reported by the master. """
+
+    ip: str
+    mac: str
+
+
+def _reported_count(value: object) -> int | None:
+    """ Parse a non-negative decimal count from an XML field. """
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value if value >= 0 else None
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        try:
+            return int(value)
+        except ValueError:
+            # Python limits the length of integer strings.
+            return None
+    return None
+
+
+def _parse_roster(raw: object, count: int | None) -> tuple[GroupMember, ...] | None:
+    """ Reject an incomplete list rather than presenting a partial roster. """
+    if raw is None:
+        return () if count == 0 else None
+    if not isinstance(raw, dict):
+        return None
+    entries = raw.get('subspk')
+    if isinstance(entries, dict):
+        entries = [entries]
+    if not isinstance(entries, list) or not entries:
+        return None
+
+    members = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return None
+        ip = entry.get('subspkip')
+        mac = entry.get('subspkmacaddr')
+        if not isinstance(ip, str) or not isinstance(mac, str):
+            return None
+        try:
+            IPv4Address(ip)
+        except ValueError:
+            return None
+        # Accept six hex octets with a consistent separator, or compact hex.
+        if not re.fullmatch(r'[0-9a-f]{2}([:-]?)(?:[0-9a-f]{2}\1){4}[0-9a-f]{2}', mac, re.I):
+            return None
+        members.append(GroupMember(ip, mac))
+    return tuple(members)
+
+
 class WamAttributes:
     """ Stores speaker attributes.
 
     Attributes is updated by the event handler, WamEvents.
-    All attribute values is stored as private attributes with original
-    API response values. The values is then converted to user values in
-    the property methods.
+    Most private fields retain API values for conversion in properties.
+    The roster is copied into immutable identities on receipt so that
+    changes to the decoded response cannot affect stored membership.
 
     Attributes:
         _spkname:
@@ -166,6 +219,8 @@ class WamAttributes:
         self._groupmainip: str | None = None
         self._groupmainmacaddr: str | None = None
         self._groupspknum: str | None = None
+        self._subspklist: tuple[GroupMember, ...] | None = None
+        self._subspklistcount: int | None = None
         # Player attributes
         self._stepofvolume: str | None = None
         self._volume: str | None = None
@@ -230,6 +285,8 @@ class WamAttributes:
             '_groupmainip': self._groupmainip,
             '_groupmainmacaddr': self._groupmainmacaddr,
             '_groupspknum': self._groupspknum,
+            '_subspklist': self._roster_snapshot(),
+            '_subspklistcount': self._subspklistcount,
 
             '_stepofvolume': self._stepofvolume,
             '_volume': self._volume,
@@ -387,9 +444,28 @@ class WamAttributes:
         speaker drops out of the group the other speakers will not know
         about it, and report wrong information.
         """
-        if self._groupspknum is not None:
-            return int(self._groupspknum)
-        return None
+        return _reported_count(self._groupspknum)
+
+    def _set_group_roster(self, raw: object = None, count: object = None) -> None:
+        """ Replace both fields together, or invalidate them when called without data. """
+        self._subspklistcount = _reported_count(count)
+        self._subspklist = _parse_roster(raw, self._subspklistcount)
+
+    def _roster_snapshot(self) -> tuple[tuple[str, str], ...] | None:
+        """ Use plain tuples for diagnostic encoders that reject tuple subclasses. """
+        if self._subspklist is None:
+            return None
+        return tuple((member.ip, member.mac) for member in self._subspklist)
+
+    @property
+    def group_roster(self) -> tuple[GroupMember, ...] | None:
+        """ Master-reported slaves in wire order, () if empty, None if unavailable. """
+        return self._subspklist
+
+    @property
+    def reported_slave_count(self) -> int | None:
+        """ Explicit subspklistcount, independent of roster length and total group size. """
+        return self._subspklistcount
 
     @property
     def volume(self) -> int | None:
@@ -574,6 +650,8 @@ class WamAttributes:
             'master_ip': self.master_ip,
             'master_mac': self.master_mac,
             'number_of_speakers': self.number_of_speakers,
+            'group_roster': self._roster_snapshot(),
+            'reported_slave_count': self.reported_slave_count,
             'volume': self.volume,
             'muted': self.muted,
             'state': self.state,

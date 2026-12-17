@@ -1207,6 +1207,8 @@ class WamEvents:
         )
         self._attr._groupspknum = event.get_key("groupspknum", self._attr._groupspknum)
         self._attr._grouptype = event.get_key("grouptype", self._attr._grouptype)
+        if not self._attr.is_master:
+            self._attr._set_group_roster()
         return True
 
     def event_MediaBufferEndEvent(self, event: ApiResponse) -> bool:
@@ -1385,6 +1387,12 @@ class WamEvents:
         # Attribute spknum is called groupspknum in MainInfo so we use that instead
         self._attr._groupspknum = event.get_key("spknum")
         self._attr._grouptype = event.get_key("grouptype")
+        if self._attr.is_master:
+            self._attr._set_group_roster(
+                event.get_key("subspklist"), event.get_key("subspklistcount")
+            )
+        else:
+            self._attr._set_group_roster()
         self._attr._groupname = event.get_key("groupname")
         return True
 
@@ -2224,6 +2232,7 @@ class WamEvents:
         self._attr._groupmainmacaddr = "00:00:00:00:00:00"
         self._attr._groupspknum = "0"
         self._attr._grouptype = "N"
+        self._attr._set_group_roster()
         self._attr._groupname = ""
 
         return True

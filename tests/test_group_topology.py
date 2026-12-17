@@ -1,5 +1,6 @@
 """Synthetic UIC messages through pywam's XML decoder and event receiver."""
 
+import json
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -196,6 +197,151 @@ def test_duplicate_report_preserves_membership(speakers):
     assert master.attribute.number_of_speakers == 5
 
 
+def test_equal_size_roster_change_reaches_state_subscribers(speakers):
+    master, first, second = speakers[:3]
+    changes = []
+    master.events.register_subscriber(changes.append, info_level=1)
+    master.events.receiver(roster(master, [first]))
+    original = topology(master)
+    assert master.attribute.group_roster == ((first.ip, first.attribute.mac),)
+    assert master.attribute.reported_slave_count == 1
+    changes.clear()
+    master.events.receiver(roster(master, [second]))
+    assert topology(master) == original
+    assert changes == [{"group_roster": ((second.ip, second.attribute.mac),)}]
+
+
+@pytest.mark.parametrize("mac", ["AA-BB-CC-DD-EE-FF", "aabbccddeeff"])
+def test_preserve_reported_mac_format(speakers, mac):
+    master, slave = speakers[:2]
+    final = roster(master, [slave])
+    final.data["subspklist"]["subspk"]["subspkmacaddr"] = mac
+    master.events.receiver(final)
+    assert master.attribute.group_roster[0].mac == mac
+
+
+def test_duplicate_roster_does_not_notify_again(speakers):
+    master, *slaves = speakers
+    changes = []
+    master.events.register_subscriber(changes.append, info_level=1)
+    master.events.receiver(roster(master, slaves))
+    master.events.receiver(roster(master, slaves))
+    assert len(changes) == 1
+    assert changes[0]["group_roster"] == master.attribute.group_roster
+
+
+def test_roster_snapshot_is_immutable_and_detached(speakers):
+    master, *slaves = speakers
+    final = roster(master, slaves)
+    master.events.receiver(final)
+    snapshot = master.attribute.get_state_copy()
+    entries = master.attribute.group_roster
+    internal = master.attribute._get_int_state_copy()
+    for pairs in (snapshot["group_roster"], internal["_subspklist"]):
+        assert all(type(pair) is tuple for pair in pairs)
+        assert json.loads(json.dumps(pairs)) == [[s.ip, s.attribute.mac] for s in slaves]
+    assert snapshot["reported_slave_count"] == 4
+    assert [(m.ip, m.mac) for m in entries] == [
+        (s.ip, s.attribute.mac) for s in slaves
+    ]
+    final.data["subspklist"]["subspk"][0]["subspkip"] = "192.0.2.99"
+    assert master.attribute.group_roster[0].ip == slaves[0].ip
+    with pytest.raises(AttributeError):
+        entries[0].ip = "192.0.2.99"
+    with pytest.raises(TypeError):
+        entries[0] = entries[1]
+    master.events.receiver(roster(master, slaves[:2]))
+    assert len(entries) == len(snapshot["group_roster"]) == 4
+    assert master.attribute.group_roster == entries[:2]
+
+
+@pytest.mark.parametrize("body, count, expected", [
+    ("", None, None),
+    ("<subspklistcount>0</subspklistcount>", 0, ()),
+    ("<subspklistcount>0</subspklistcount><subspklist/>", 0, ()),
+    ("<subspklistcount>2</subspklistcount>", 2, None),
+    ("<subspklistcount>-1</subspklistcount>", None, None),
+    ("<subspklistcount>bad</subspklistcount>", None, None),
+    ("<subspklist>broken</subspklist>", None, None),
+    ("<subspklist><subspk/></subspklist>", None, None),
+])
+def test_missing_empty_or_malformed_roster(speakers, body, count, expected):
+    master, slave = speakers[:2]
+    assert master.attribute.group_roster is None
+    assert master.attribute.reported_slave_count is None
+    master.events.receiver(roster(master, [slave]))
+    master.events.receiver(message(
+        master, "MultispkGroup", "<grouptype>M</grouptype><spknum>1</spknum>" + body
+    ))
+    assert master.attribute.group_roster == expected
+    assert master.attribute.reported_slave_count == count
+
+
+@pytest.mark.parametrize("field, bad", [
+    ("subspkip", None), ("subspkip", "999.0.0.1"),
+    ("subspkmacaddr", "invalid"), ("subspkmacaddr", {}),
+])
+def test_one_malformed_entry_invalidates_whole_roster(speakers, field, bad):
+    master, *slaves = speakers
+    final = roster(master, slaves)
+    final.data["subspklist"]["subspk"][-1][field] = bad
+    master.events.receiver(final)
+    assert master.attribute.group_roster is None
+    assert master.attribute.reported_slave_count == 4
+
+
+@pytest.mark.parametrize("value, expected", [(None, None), ("bad", None), ("3", 3)])
+def test_reported_count_independent_of_roster(speakers, value, expected):
+    master, slave = speakers[:2]
+    final = roster(master, [slave])
+    if value is None:
+        del final.data["subspklistcount"]
+    else:
+        final.data["subspklistcount"] = value
+    master.events.receiver(final)
+    assert master.attribute.group_roster == ((slave.ip, slave.attribute.mac),)
+    assert master.attribute.reported_slave_count == expected
+
+
+@pytest.mark.parametrize("method, body", [
+    ("Ungroup", ""),
+    ("MainInfo", "<grouptype>N</grouptype>"),
+    ("MainInfo", "<grouptype>S</grouptype>"),
+    ("MultispkGroup", "<grouptype>S</grouptype><spknum>2</spknum>"),
+    ("MultispkGroup", ""),
+])
+def test_role_loss_invalidates_roster(speakers, method, body):
+    master, slave = speakers[:2]
+    master.events.receiver(roster(master, [slave]))
+    master.events.receiver(message(master, method, body))
+    assert master.attribute.group_roster is None
+    assert master.attribute.reported_slave_count is None
+
+
+def test_failed_and_non_roster_events_preserve_last_master_report(speakers):
+    master, slave = speakers[:2]
+    master.events.receiver(roster(master, [slave]))
+    for event in (
+        message(master, "MultispkGroup", "<grouptype>S</grouptype>", "ng"),
+        message(master, "Ungroup", result="ng"),
+        message(master, "MainInfo", "<grouptype>M</grouptype>"),
+        message(master, "MultispkGroupStartEvent", "<grouptype>M</grouptype>"),
+    ):
+        master.events.receiver(event)
+        assert master.attribute.group_roster == ((slave.ip, slave.attribute.mac),)
+        assert master.attribute.reported_slave_count == 1
+
+
+def test_malformed_total_does_not_break_state_snapshot(speakers):
+    master, slave = speakers[:2]
+    final = roster(master, [slave])
+    final.data["spknum"] = "bad"
+    master.events.receiver(final)
+    state = master.attribute.get_state_copy()
+    assert state["number_of_speakers"] is None
+    assert state["reported_slave_count"] == 1
+
+
 # Characterization only. These cases record gaps in verification at f5a52e5.
 @pytest.mark.parametrize("missing", [1, 2])
 async def test_characterize_silent_slaves_keep_previous_state(speakers, missing):
@@ -217,15 +363,6 @@ def test_characterize_disagreement_is_not_reconciled(speakers):
     assert_slave(slave, other, 3)
     assert master.attribute.is_master is True
     assert master.attribute.number_of_speakers == 2
-
-
-def test_characterize_equal_size_rosters_have_same_master_attributes(speakers):
-    master, first, second = speakers[:3]
-    master.events.receiver(roster(master, [first]))
-    original = topology(master)
-    master.events.receiver(roster(master, [second]))
-    assert master.attribute.is_master is True
-    assert topology(master) == original
 
 
 def test_characterize_out_of_order_slave_report_after_ungroup(speakers):
